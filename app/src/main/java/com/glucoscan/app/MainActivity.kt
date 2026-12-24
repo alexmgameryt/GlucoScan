@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -108,10 +109,11 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            Modifier.size(52.dp).background(Color(0xFF087F5B), RoundedCornerShape(16.dp)),
-                            contentAlignment = Alignment.Center
-                        ) { Text("G", color = Color.White, fontWeight = FontWeight.Black, style = MaterialTheme.typography.headlineMedium) }
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(id = com.glucoscan.app.R.drawable.ic_launcher_foreground),
+                            contentDescription = "Logo de GlucoScan",
+                            modifier = Modifier.size(52.dp)
+                        )
                         Column {
                             Text("GlucoScan", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                             Text("Entiende lo que comes", color = Color(0xFF527064))
