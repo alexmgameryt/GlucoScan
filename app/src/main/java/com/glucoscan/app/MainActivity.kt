@@ -1,5 +1,7 @@
 package com.glucoscan.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -7,6 +9,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import java.util.concurrent.Executors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +65,9 @@ class MainActivity : ComponentActivity() {
         var portionText by remember { mutableStateOf("100") }
         var imageCount by remember { mutableIntStateOf(0) }
         var busy by remember { mutableStateOf(false) }
+        var showBarcodeScanner by remember { mutableStateOf(false) }
+        var scannedCode by remember { mutableStateOf("") }
+        val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> showBarcodeScanner = granted }
 
         fun finishAnalysis(texts: List<String>) {
             extracted = texts.filter { it.isNotBlank() }.joinToString("\n\n──────────\n\n")
@@ -121,6 +138,22 @@ class MainActivity : ComponentActivity() {
                     }
 
                     Card(shape = RoundedCornerShape(20.dp)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Escáner QR y código de barras", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Enfoca el código del envase. La lectura se realiza automáticamente.")
+                            Button(onClick = {
+                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showBarcodeScanner = !showBarcodeScanner
+                                else permissionLauncher.launch(Manifest.permission.CAMERA)
+                            }, modifier = Modifier.fillMaxWidth()) { Text(if (showBarcodeScanner) "Cerrar escáner" else "Abrir cámara en directo") }
+                            if (showBarcodeScanner) LiveBarcodeScanner(onDetected = { value -> scannedCode = value; showBarcodeScanner = false })
+                            if (scannedCode.isNotBlank()) {
+                                Text("Código detectado: $scannedCode", fontWeight = FontWeight.Bold)
+                                Text("Puedes consultar el producto por este código o fotografiar la etiqueta para leer ingredientes e información nutricional.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+
+                    Card(shape = RoundedCornerShape(20.dp)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Analiza una etiqueta", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text("Fotografía la tabla nutricional con buena luz y encuadra los valores.")
@@ -179,6 +212,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    val flaggedIngredients = IngredientChecker.findFlags(extracted)
+                    if (flaggedIngredients.isNotEmpty()) {
+                        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF4E5))) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Ingredientes detectados para revisar", fontWeight = FontWeight.Bold, color = Color(0xFF8A4B08))
+                                flaggedIngredients.forEach { Text("• $it") }
+                                Text("Esto no determina por sí solo el efecto glucémico del producto.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     Card(shape = RoundedCornerShape(20.dp)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Texto leído por la cámara", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -285,4 +328,54 @@ private object NutritionParser {
             .replace(Regex("\\p{Mn}+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
+}
+
+
+@Composable
+private fun LiveBarcodeScanner(onDetected: (String) -> Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    DisposableEffect(Unit) { onDispose { executor.shutdown() } }
+    AndroidView(
+        modifier = Modifier.fillMaxWidth().height(280.dp),
+        factory = { ctx ->
+            val view = PreviewView(ctx)
+            view.scaleType = PreviewView.ScaleType.FILL_CENTER
+            val future = ProcessCameraProvider.getInstance(ctx)
+            future.addListener({
+                val provider = future.get()
+                val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
+                val scanner = BarcodeScanning.getClient(
+                    com.google.mlkit.vision.barcode.BarcodeScannerOptions.Builder()
+                        .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).build()
+                )
+                val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+                analysis.setAnalyzer(executor) { proxy ->
+                    val media = proxy.image
+                    if (media == null) proxy.close() else {
+                        scanner.process(InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees))
+                            .addOnSuccessListener { list -> list.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue?.let(onDetected) }
+                            .addOnCompleteListener { proxy.close() }
+                    }
+                }
+                try {
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                } catch (_: Exception) { }
+            }, ContextCompat.getMainExecutor(ctx))
+            view
+        }
+    )
+}
+
+private object IngredientChecker {
+    private val terms = listOf("dextrosa", "jarabe de glucosa", "maltodextrina", "azúcar invertido", "maltitol", "sorbitol", "fructosa", "sacarosa", "glucosa")
+    fun findFlags(text: String): List<String> {
+        val normalized = java.text.Normalizer.normalize(text.lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+        return terms.filter {
+            val term = java.text.Normalizer.normalize(it.lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+            normalized.contains(term)
+        }.distinct()
+    }
 }
