@@ -257,22 +257,18 @@ private object NutritionParser {
 
     fun parse(raw: String): NutritionResult {
         val lines = raw.lines().map { normalize(it) }.filter { it.isNotBlank() }
-        val carbs = findValue(lines) { it.contains("hidratos de carbono") || it.contains("carbohidratos") }
-        val sugars = findValue(lines) { it.contains("azucares") }
+        val carbs = findValue(lines, listOf("hidratos de carbono", "carbohidratos"))
+        val sugars = findValue(lines, listOf("azucares"))
         return NutritionResult(carbs, sugars)
     }
 
-    private fun findValue(lines: List<String>, label: (String) -> Boolean): Double? {
+    private fun findValue(lines: List<String>, labels: List<String>): Double? {
         for (i in lines.indices) {
             val line = lines[i]
-            if (!label(line)) continue
-            val labelEnd = when {
-                line.contains("hidratos de carbono") -> line.indexOf("hidratos de carbono") + "hidratos de carbono".length
-                line.contains("carbohidratos") -> line.indexOf("carbohidratos") + "carbohidratos".length
-                line.contains("azucares") -> line.indexOf("azucares") + "azucares".length
-                else -> 0
-            }
-            val afterLabel = line.substring(labelEnd.coerceIn(0, line.length))
+            val match = labels.map { label -> label to line.indexOf(label) }
+                .filter { it.second >= 0 }
+                .minByOrNull { it.second } ?: continue
+            val afterLabel = line.substring((match.second + match.first.length).coerceIn(0, line.length))
             numberRegex.find(afterLabel)?.groupValues?.getOrNull(1)?.let { parseNumber(it)?.let { value -> return value } }
             if (i + 1 < lines.size) {
                 numberRegex.find(lines[i + 1])?.groupValues?.getOrNull(1)?.let { parseNumber(it)?.let { value -> return value } }
@@ -280,7 +276,6 @@ private object NutritionParser {
         }
         return null
     }
-
     private fun parseNumber(value: String): Double? = value.replace(',', '.').toDoubleOrNull()
 
     private fun normalize(value: String): String =
